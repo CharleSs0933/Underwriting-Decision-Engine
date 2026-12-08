@@ -2,7 +2,7 @@
 
 A production-oriented educational backend for evaluating **synthetic** applications against configurable, illustrative underwriting policies. The complete project will demonstrate raw SQL, transactions, immutable rule versions, decision history, idempotency and Redis concurrency control.
 
-**Current milestone: Phase 2 — Feature 2.3, Initial Database Migrations.** The foundation, schema design, migration runner and initial business schema migration are implemented. Repositories and business services remain in later features. This project is not a real lending policy or financial advice.
+**Current milestone: Phase 2 — Feature 2.4, PostgreSQL Connection Pooling.** The initial schema migration is implemented, and the existing pool now has focused configuration, lifecycle and real-PostgreSQL verification. Repositories and business services remain in later features. This project is not a real lending policy or financial advice.
 
 ## What works now
 
@@ -180,6 +180,18 @@ It verifies the actual database name, uses isolated fixtures and does not drop e
 currency/publication contention tests use two PostgreSQL connections. The broader infrastructure suite
 remains Feature 2.8. See [migration verification](migrations/README.md) for environment evidence.
 
+The focused pooling suite also requires only `TEST_DATABASE_URL`, verifies the actual database name
+ends in `_test`, and performs no business-data writes:
+
+```powershell
+npm run test:integration -- --runTestsByPath src/tests/integration/database-pool.test.ts
+```
+
+It exercises connection capacity/reuse, acquisition timeout, idle eviction, slow-query recovery,
+test-owned idle-connection loss and pool draining. The test login must be able to terminate a backend
+owned by that same login; no other sessions are targeted. See
+[Phase 2 verification](docs/phase-2-verification.md) for commands, evidence and target-runtime limits.
+
 ## Planned database and SQL design
 
 ```mermaid
@@ -230,7 +242,7 @@ Phase 7 uses cache-aside for immutable product/version rule snapshots with a con
 | Phase | Deliverable                                                                            | Status                                                        |
 | ----- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | 1     | Runtime, configuration, health, logging, connections, Docker and foundation tests      | Implemented; see verification record below                    |
-| 2     | SQL migrations, normalized entities, transaction helper, repositories, synthetic seeds | Features 2.1-2.3 implemented; Feature 2.4 awaits confirmation |
+| 2     | SQL migrations, normalized entities, transaction helper, repositories, synthetic seeds | Features 2.1-2.4 implemented; Feature 2.5 awaits confirmation |
 | 3     | Application submission/retrieval/listing and validation                                | Planned                                                       |
 | 4     | Draft rules, criteria, immutable publication/versioning                                | Planned                                                       |
 | 5     | Operators, decimal metrics, decisions and history                                      | Planned                                                       |
@@ -258,3 +270,6 @@ operations are exposed before these controls are added.
 ## Verification record
 
 See [Phase 1 verification](docs/phase-1-verification.md) for actual commands, results and environment limitations. Do not infer real-service or Docker runtime verification from passing unit tests.
+
+Later feature evidence: [Phase 2 verification](docs/phase-2-verification.md) and
+[migration verification](migrations/README.md).
