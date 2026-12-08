@@ -2,7 +2,7 @@
 
 A production-oriented educational backend for evaluating **synthetic** applications against configurable, illustrative underwriting policies. The complete project will demonstrate raw SQL, transactions, immutable rule versions, decision history, idempotency and Redis concurrency control.
 
-**Current milestone: Phase 2 — Feature 2.2, SQL Migration System.** The foundation and database schema design are complete; migration infrastructure is implemented. Business tables and functionality remain in later features. This project is not a real lending policy or financial advice.
+**Current milestone: Phase 2 — Feature 2.3, Initial Database Migrations.** The foundation, schema design, migration runner and initial business schema migration are implemented. Repositories and business services remain in later features. This project is not a real lending policy or financial advice.
 
 ## What works now
 
@@ -15,6 +15,7 @@ A production-oriented educational backend for evaluating **synthetic** applicati
 - Multi-stage, non-root Docker image; Compose services and PostgreSQL persistence.
 - Jest/Supertest tests, ESLint, Prettier and Swagger UI for the implemented endpoints.
 - Ordered SQL migrations with checksummed tracking, per-file transactions, concurrency locking and status reporting.
+- Initial ten-table schema with relational constraints, indexes, immutable history and policy/review guards.
 
 No ORM or query builder is used. PostgreSQL is the source of truth. Redis is supporting infrastructure.
 
@@ -108,7 +109,8 @@ npm run db:migrate
 Both commands build and run the compiled CLI. They use a dedicated PostgreSQL connection and need no
 Redis configuration. `status` reports applied/pending files without creating tables. `db:migrate`
 initializes `public.schema_migrations` and applies pending SQL files atomically, one file at a time.
-There are no business migration files in Feature 2.2, so an initial run creates only the tracking table.
+Feature 2.3 adds `0001_initial_schema.sql`; an initial run installs the tracking table and all ten
+business tables with their database guards. It inserts no seed data.
 Migrations do not run automatically when the server starts.
 
 For Docker, build the updated image and start PostgreSQL, then use the compiled command because the
@@ -167,6 +169,17 @@ npm run test:integration
 
 Create an isolated `underwriting_test` database and user first. The test refuses a database name that does not end in `_test`. Phase 1 only verifies parameterized SELECT, connectivity and Redis PING; it does not create tables or flush Redis. Missing URLs fail clearly rather than silently skip the test. Transaction/rollback, concurrency, cache and limiter integration tests arrive with those features.
 
+The focused schema suite needs only `TEST_DATABASE_URL` and applies the real migration to that test
+database before exercising constraints and guards:
+
+```powershell
+npm run test:integration -- --runTestsByPath src/tests/integration/schema.test.ts
+```
+
+It verifies the actual database name, uses isolated fixtures and does not drop existing data. Its
+currency/publication contention tests use two PostgreSQL connections. The broader infrastructure suite
+remains Feature 2.8. See [migration verification](migrations/README.md) for environment evidence.
+
 ## Planned database and SQL design
 
 ```mermaid
@@ -179,15 +192,22 @@ erDiagram
   EVALUATION_RESULTS ||--o{ RULE_EVALUATION_RESULTS : has
   UNDERWRITING_RULES ||--o{ RULE_EVALUATION_RESULTS : explains
   EVALUATION_RESULTS ||--o| MANUAL_REVIEWS : requires
-  USERS ||--o{ MANUAL_REVIEWS : resolves
-  USERS ||--o{ AUDIT_LOGS : acts
+  USERS o|--o{ MANUAL_REVIEWS : resolves
+  USERS o|--o{ AUDIT_LOGS : acts
   USERS ||--o{ IDEMPOTENCY_RECORDS : owns
   EVALUATION_RESULTS ||--o{ IDEMPOTENCY_RECORDS : references
 ```
 
-This ERD is a design, not an installed schema. Entities will use UUIDs, TIMESTAMPTZ, constraints, foreign keys and indexes; financial columns use NUMERIC. Published rule sets will be immutable with one active version per product. See [database design](docs/database-design.md).
+The initial migration implements this schema with UUIDs, TIMESTAMPTZ, constraints, foreign keys and
+indexes; financial columns use NUMERIC. Published policies are immutable, with at most one active
+version per product. It is installed only when migrations are explicitly run. See
+[database design](docs/database-design.md) for the detailed ERD, nullable relationships and guard contracts.
 
-`pg` was selected to make SQL, transaction boundaries and connection ownership explicit. Repositories will map rows to TypeScript and bind input using `$1`, `$2`, etc. A transaction helper will acquire one client, run BEGIN, pass it through related repositories, COMMIT or ROLLBACK and always release in finally. Pool queries cannot be mixed into a transaction. Migration tooling is implemented in Feature 2.2; business SQL migrations, the shared transaction helper and seed scripts remain later features.
+`pg` was selected to make SQL, transaction boundaries and connection ownership explicit. Repositories
+will map rows to TypeScript and bind input using `$1`, `$2`, etc. A transaction helper will acquire one
+client, run BEGIN, pass it through related repositories, COMMIT or ROLLBACK and always release in finally.
+Pool queries cannot be mixed into a transaction. Migration tooling and the initial schema are implemented;
+the shared transaction helper, repositories and seed scripts remain later features.
 
 ## Planned evaluation workflow
 
@@ -210,7 +230,7 @@ Phase 7 uses cache-aside for immutable product/version rule snapshots with a con
 | Phase | Deliverable                                                                            | Status                                                        |
 | ----- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | 1     | Runtime, configuration, health, logging, connections, Docker and foundation tests      | Implemented; see verification record below                    |
-| 2     | SQL migrations, normalized entities, transaction helper, repositories, synthetic seeds | Features 2.1-2.2 implemented; Feature 2.3 awaits confirmation |
+| 2     | SQL migrations, normalized entities, transaction helper, repositories, synthetic seeds | Features 2.1-2.3 implemented; Feature 2.4 awaits confirmation |
 | 3     | Application submission/retrieval/listing and validation                                | Planned                                                       |
 | 4     | Draft rules, criteria, immutable publication/versioning                                | Planned                                                       |
 | 5     | Operators, decimal metrics, decisions and history                                      | Planned                                                       |
@@ -219,7 +239,9 @@ Phase 7 uses cache-aside for immutable product/version rule snapshots with a con
 | 8     | Database idempotency, secure local authentication, RBAC, reviews and audits            | Planned                                                       |
 | 9     | Complete coverage/integration suite, Swagger, documentation and Docker verification    | Planned                                                       |
 
-Authentication, authorization, applicant data, business schema migrations, seeds, business endpoints, decisions, the shared transaction helper, rate limiting and rule caching are **unfinished**. The foundation has no applicant-facing operations to expose before these controls are added.
+Authentication, authorization, applicant-facing operations, seeds, business endpoints, decisions, the
+shared transaction helper, rate limiting and rule caching are **unfinished**. No applicant-facing
+operations are exposed before these controls are added.
 
 ## Files created in Phase 1
 

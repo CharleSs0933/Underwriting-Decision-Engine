@@ -1,7 +1,9 @@
 # SQL migrations
 
-Feature 2.2 installs the runner only. This directory intentionally contains no SQL migrations yet;
-Feature 2.3 will add the approved business schema. Do not add an empty placeholder migration.
+Feature 2.2 supplied the runner. Feature 2.3 adds `0001_initial_schema.sql`, which installs all ten
+approved business tables, keys, checks, indexes, guard functions and triggers in one transaction. It
+contains no seed data. See [database design](../docs/database-design.md) for the data contract and the
+product-before-parent-before-child lock order used by future policy services.
 
 ## Commands
 
@@ -42,7 +44,8 @@ and is never part of application startup. Do not bake credentials into an image 
   symbolic links ending in `.sql` are rejected. Non-SQL files such as this README are ignored.
 - Each file contains trusted PostgreSQL SQL, including multiple statements and trigger/function
   bodies if needed. The runner owns `BEGIN`, `COMMIT` and `ROLLBACK`; never put transaction-control
-  commands in migration SQL. Do not manipulate the tracking table or session/advisory-lock settings.
+  commands in migration SQL. Do not manipulate the tracking table or the runner's session lock.
+  Business guard functions use their own documented transaction-lock namespace.
 - All SQL must support running inside a transaction. Operations such as `CREATE INDEX CONCURRENTLY`
   cannot use this runner. Nontransactional migrations need a separately approved extension.
 - Use schema-qualified objects such as `public.users`; the runner does not change `search_path`.
@@ -53,7 +56,7 @@ and is never part of application startup. Do not bake credentials into an image 
 
 ## Tracking, locking and failure behavior
 
-`up` creates only `public.schema_migrations` automatically:
+`up` bootstraps `public.schema_migrations`, then executes pending SQL files:
 
 | Column       | Definition                                          |
 | ------------ | --------------------------------------------------- |
@@ -86,8 +89,18 @@ directory fails. Output uses the existing structured logger; `LOG_LEVEL=info` di
 status/completion messages. Errors use safe diagnostics and do not print SQL, raw driver messages or
 connection URLs.
 
-The broader real-PostgreSQL migration/concurrency suite belongs to Feature 2.8. Smoke verification must
-use an isolated database ending in `_test`; never use development data as a test fixture.
+Feature 2.3's focused schema/guard tests use real PostgreSQL; the broader infrastructure integration
+suite remains Feature 2.8. Run the focused suite against a dedicated fresh or migration-managed database:
+
+```powershell
+$env:TEST_DATABASE_URL = 'postgresql://test_user:test_password@localhost:5432/underwriting_test'
+npm run test:integration -- --runTestsByPath src/tests/integration/schema.test.ts
+```
+
+The suite requires no Redis, verifies the actual database name ends in `_test` before mutation, applies
+the real migration and checks reruns, types, constraints, immutable history, manual reviews,
+idempotency integrity and competing policy writes. Fixtures use rollback or targeted draft cleanup;
+there is no schema reset, `TRUNCATE` cleanup or bypass of data guards. Never use development data.
 
 ## Feature 2.2 verification record
 
@@ -103,4 +116,32 @@ Verified on 2026-11-17 (Asia/Saigon) using the host's Node 25.9.0:
   unverified. The SQL-boundary unit doubles do not substitute for these checks.
 - Node 26, the declared target runtime, is not installed on this host and was not verified here.
 
-No development database was changed. Feature 2.3 requires explicit confirmation before work starts.
+No development database was changed during Feature 2.2. Its limitations above describe that original
+verification session; see the Feature 2.3 record below for subsequent real PostgreSQL evidence.
+
+## Feature 2.3 verification record
+
+Verified on 2026-12-08 (Asia/Saigon), using Node 25.9.0 and a separately initialized PostgreSQL 17.0
+instance bound to loopback on a temporary port. The running development database and `.env` were not
+used or changed. Test clusters and fixtures are local verification artifacts, not application seeds.
+
+- Final `npm run check` passed typecheck, ESLint, formatting, production build and all 67 unit tests.
+- `npm run test:integration -- --runTestsByPath src/tests/integration/schema.test.ts` passed all 20
+  tests against a fresh `_test` database, including installation/rerun checks, constraint failures,
+  immutable history, review resolution, idempotency integrity and two-connection lock contention.
+- The initial installation test first failed because the ten tables were absent. Regression tests
+  also reproduced whitespace-only values being accepted and trigger-side lock waits before fixes;
+  the final suite passes with whitespace-aware checks and nonblocking guard locks.
+- A separate fresh `_test` database received a temporary copy of the migration with an intentional
+  division-by-zero statement appended. SQLSTATE `22012` rolled back every business table, guard
+  function and tracking insert; only the runner's empty tracking table remained.
+- The compiled CLI's `status` command reported `0001_initial_schema.sql` applied. After the suite,
+  test users, applications and rule sets all had zero rows, confirming fixture cleanup.
+- `git diff --check` passed. No dependency, migration-runner, pool, application runtime or seed changes
+  were needed. The migration file remains uncommitted; each SQL revision was verified in a fresh test
+  database rather than rewriting tracking checksums.
+
+PostgreSQL 18/Docker and Node 26 remain unverified in this session. The focused schema suite requires no
+Redis; the separate infrastructure connectivity test and the broader Feature 2.8 suite were not run.
+Run the same commands on the declared target runtimes before treating these checks as deployment
+verification. Feature 2.4 requires explicit confirmation before work starts.

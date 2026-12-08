@@ -1,22 +1,25 @@
 # Database design
 
-## Feature 2.1: scope and implementation status
+## Scope and implementation status
 
 This document specifies the PostgreSQL schema for the Underwriting Decision Engine, an educational
-backend using synthetic applications and illustrative policies. Feature 2.1 delivers the design only.
-The tables, constraints, indexes and triggers below are planned, not installed by this feature.
+backend using synthetic applications and illustrative policies. Feature 2.1 delivered this design;
+Feature 2.3 implements its database constraints, indexes and guards in
+[`0001_initial_schema.sql`](../migrations/0001_initial_schema.sql). Installation requires an explicit
+migration command; adding the file does not change an existing database automatically.
 
 The existing foundation already provides PostgreSQL 18 in Docker Compose, a shared `pg.Pool`, validated
 connection settings, bounded connection/query timeouts, idle-client error handling, startup/readiness
 checks and graceful shutdown. Feature 2.2 adds the SQL migration runner and commands described in
 [migration instructions](../migrations/README.md). The runner creates `public.schema_migrations` when
-explicitly invoked with `up`; there are still no business SQL migrations, business tables or seed
-scripts supplied by these features. The existing application connection infrastructure is unchanged.
+explicitly invoked with `up`, then installs pending SQL files. Feature 2.3 supplies the ten business
+tables below in one atomic migration. Seed scripts and business repositories remain unimplemented.
+The existing application connection infrastructure is unchanged.
 
 Feature 2.1 changed only this document; Feature 2.2 implements migration tooling. Business schema
-creation and database enforcement belong to Feature 2.3. Transactions, query utilities, seeds and real
-database integration tests follow in Features 2.5-2.8. Business services and repositories remain in their
-assigned later features/phases. No new runtime functionality is implied by this design.
+creation and database enforcement are implemented in Feature 2.3, with focused real-PostgreSQL schema
+tests. Shared transactions, query utilities, seeds and the broader database integration suite follow
+in Features 2.5-2.8. Business services and repositories remain in their assigned later features/phases.
 
 Related contracts: [architecture](architecture.md), [Redis versioning](redis-design.md) and
 [foundation design](superpowers/specs/2026-11-15-foundation-design.md).
@@ -26,10 +29,13 @@ Related contracts: [architecture](architecture.md), [Redis versioning](redis-des
 - Use the ten tables below, with `snake_case` identifiers and UUID primary keys named `id`. Future
   migrations will default IDs to PostgreSQL's `gen_random_uuid()`; no UUID extension is required.
 - Unless marked nullable, columns are `NOT NULL`. Required text must remain nonempty after trimming.
-  IDs supplied through foreign keys and business values have no default unless specified.
+  SQL checks reject values consisting only of POSIX whitespace, including tabs and newlines. IDs
+  supplied through foreign keys and business values have no default unless specified.
 - Timestamp columns use `TIMESTAMPTZ`. `created_at`, `submitted_at` and `evaluated_at` default to
   `CURRENT_TIMESTAMP`; `updated_at` initially does too and must be maintained by future writes.
   Application code returns timestamps as UTC ISO strings. Birth dates use `DATE`.
+  Timestamps must be finite. `updated_at` has no automatic update trigger; future repositories must
+  supply the new timestamp when updating mutable records.
 - Money uses finite `NUMERIC(18,2)`, in major currency units. Numeric policy thresholds use finite
   `NUMERIC(24,6)` to accommodate both money and dimensionless values. Reject excess input precision
   before persistence rather than relying on PostgreSQL's scale rounding.
@@ -122,6 +128,9 @@ outcome, never an automatic approval. Age is calculated at the evaluation's UTC 
 
 Each row identifies one immutable published policy version. Product codes use the application slug
 format. Version numbers start at one and are not reused after publication.
+The row's ID, product, currency, version, creator and creation timestamp are fixed from insertion,
+including while in draft. Correcting that identity requires a new draft; its rules and criteria remain
+editable until publication.
 
 | Column         | Type        | Default / constraints                                    |
 | -------------- | ----------- | -------------------------------------------------------- |
@@ -324,7 +333,8 @@ partial unique index or assume expiry automatically removes the uniqueness const
 
 ## Cross-table enforcement and concurrency
 
-The following are requirements for later implementation, not claims about the current database.
+The migration implements the database responsibilities below. Service responsibilities remain in their
+assigned later features. An existing database receives these protections only after migration execution.
 
 | Invariant                                                                                                                              | Enforcement responsibility                                                                                           |
 | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -346,11 +356,32 @@ check during publication. After publication, only the parent's `ACTIVE -> ARCHIV
 `archived_at`/`updated_at` metadata may change; product, currency, version and publication identity stay
 fixed. Block moving children between rule sets; a new version gets copied draft children with new IDs.
 
-All policy writes that establish/check a product's currency, allocate versions or change publication
-state must take the same transaction-scoped product lock. The database checks must participate in that
-protocol; service-side read-then-write checks alone are insufficient. Feature 2.3 defines the trigger
-and lock ordering in SQL. Never assume `MAX(version) + 1` or the active-version unique index alone
-serializes publication.
+Policy-row writes support PostgreSQL's default `READ COMMITTED` isolation only. Other isolation levels
+fail with SQLSTATE `25001`; this avoids validating product currency against an older transaction
+snapshot. `public.lock_policy_product(product_code)` takes the transaction advisory lock
+`(5588038, hashtext(product_code))`, distinct from the runner's session lock `(5588037, 1)`. Hash
+collisions cause additional serialization, not weaker protection. The guard functions are `VOLATILE`
+so their checks use fresh query snapshots after lock acquisition; see PostgreSQL's
+[function volatility contract](https://www.postgresql.org/docs/18/xfunc-volatility.html).
+
+For a multi-step policy transaction, acquire locks in this order before mutating existing rows:
+
+1. Call `SELECT public.lock_policy_product($1)` for each product, in sorted product-code order.
+2. Lock existing rule-set rows with `SELECT ... FOR UPDATE`, in UUID order.
+3. Change the parent's lifecycle or edit its child rows, in a consistent child order.
+
+Insert guards may wait for the product lock because the new row is not yet visible to other writers.
+Existing-row update/delete guards use a nonblocking advisory-lock attempt: their target row is already
+locked when the row trigger runs. Child guards use `FOR UPDATE NOWAIT` on the parent for the same
+reason. Contention returns SQLSTATE `55P03` rather than waiting with locks in the reverse order. The
+caller must roll back the failed transaction; a later retry starts from the first step. This feature
+does not introduce a general retry or transaction helper. Single-row writes without contention still
+work directly, but trigger fallback is not a substitute for the multi-step lock contract.
+
+Never assume `MAX(version) + 1` or the active-version unique index alone serializes publication. Future
+version allocation and publication services must follow the same lock order. PostgreSQL's
+[isolation documentation](https://www.postgresql.org/docs/18/transaction-iso.html) explains the snapshot
+and row-lock behavior this contract relies on.
 
 Publication later takes that product lock, validates a draft with at least one enabled valid rule,
 archives the previous active version and activates the draft in one transaction. No intermediate
@@ -475,5 +506,29 @@ git commit -m "docs(db): design underwriting database schema"
 ```
 
 The Feature 2.1 criteria above describe that feature's original scope. Feature 2.2 subsequently adds
-migration infrastructure and updates its implementation status here; it does not install this business
-schema. Feature 2.3 and all later features require explicit confirmation before work starts.
+migration infrastructure. Feature 2.3 adds the single initial schema migration and focused integration
+tests. The broader infrastructure test suite remains Feature 2.8. Feature 2.4 and all later features
+require explicit confirmation before work starts.
+
+## Feature 2.3 verification
+
+Run the focused schema suite against a dedicated database whose actual name ends in `_test`:
+
+```powershell
+npm run test:integration -- --runTestsByPath src/tests/integration/schema.test.ts
+```
+
+The suite checks the URL and actual database name before applying migrations, requires no Redis, and
+never drops or truncates existing data. Use a fresh database for the first run, or one already managed
+by this exact migration history. Ordinary fixtures are rolled back; concurrency fixtures use unique
+IDs, atomic setup and explicit draft cleanup. Missing test configuration fails instead of skipping.
+Do not point it at development data, and do not bypass immutability guards to clean up tests.
+
+The migration also rejects `TRUNCATE` on policy/history/review tables, because row triggers alone do
+not cover it. These are ordinary data-mutation protections, not protection from a database owner who
+can disable triggers, drop objects or change functions. Required review creation, complete rule-result
+sets, policy operand semantics and decision aggregation remain future service contracts.
+
+Financial checks reject NaN as well as negative values: a lower bound alone is insufficient because
+PostgreSQL orders NaN above finite numeric values. See the
+[numeric type documentation](https://www.postgresql.org/docs/18/datatype-numeric.html).
