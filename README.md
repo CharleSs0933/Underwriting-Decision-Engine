@@ -2,7 +2,7 @@
 
 A production-oriented educational backend for evaluating **synthetic** applications against configurable, illustrative underwriting policies. The complete project will demonstrate raw SQL, transactions, immutable rule versions, decision history, idempotency and Redis concurrency control.
 
-**Current milestone: Phase 2 — Feature 2.4, PostgreSQL Connection Pooling.** The initial schema migration is implemented, and the existing pool now has focused configuration, lifecycle and real-PostgreSQL verification. Repositories and business services remain in later features. This project is not a real lending policy or financial advice.
+**Current milestone: Phase 2 — Feature 2.5, Transaction Management.** A shared transaction helper now provides checked-out-client ownership, confirmed commit, rollback and failure cleanup. Repositories and business services remain in later features. This project is not a real lending policy or financial advice.
 
 ## What works now
 
@@ -16,6 +16,7 @@ A production-oriented educational backend for evaluating **synthetic** applicati
 - Jest/Supertest tests, ESLint, Prettier and Swagger UI for the implemented endpoints.
 - Ordered SQL migrations with checksummed tracking, per-file transactions, concurrency locking and status reporting.
 - Initial ten-table schema with relational constraints, indexes, immutable history and policy/review guards.
+- A typed `withTransaction` helper with rollback, unsafe-client disposal and unit/real-PostgreSQL tests.
 
 No ORM or query builder is used. PostgreSQL is the source of truth. Redis is supporting infrastructure.
 
@@ -192,6 +193,17 @@ test-owned idle-connection loss and pool draining. The test login must be able t
 owned by that same login; no other sessions are targeted. See
 [Phase 2 verification](docs/phase-2-verification.md) for commands, evidence and target-runtime limits.
 
+The focused transaction suite also needs only `TEST_DATABASE_URL`:
+
+```powershell
+npm run test:integration -- --runTestsByPath src/tests/integration/transaction.test.ts
+```
+
+It verifies the actual `_test` database name, creates a uniquely named scratch table, checks commit
+visibility from a separate connection and exercises callback, SQL and deferred-constraint commit
+failures. The test login needs permission to create/drop that table. Cleanup drops only the table
+created by this run; no business schema, migrations, development data or Redis are involved.
+
 ## Planned database and SQL design
 
 ```mermaid
@@ -216,10 +228,14 @@ version per product. It is installed only when migrations are explicitly run. Se
 [database design](docs/database-design.md) for the detailed ERD, nullable relationships and guard contracts.
 
 `pg` was selected to make SQL, transaction boundaries and connection ownership explicit. Repositories
-will map rows to TypeScript and bind input using `$1`, `$2`, etc. A transaction helper will acquire one
-client, run BEGIN, pass it through related repositories, COMMIT or ROLLBACK and always release in finally.
-Pool queries cannot be mixed into a transaction. Migration tooling and the initial schema are implemented;
-the shared transaction helper, repositories and seed scripts remain later features.
+will map rows to TypeScript and bind input using `$1`, `$2`, etc. The implemented
+[`withTransaction(pool, work)`](src/infrastructure/database/transaction.ts) acquires one client, runs
+`BEGIN`, passes the client to the callback, confirms `COMMIT` and releases in `finally`. Failed work
+rolls back; unsafe clients are discarded. Pass that same client to each participating repository and
+await all queries. Callbacks must not release clients or manage transaction boundaries themselves.
+Pool queries cannot be mixed into a transaction. A failed commit is not retried automatically because
+its outcome can be uncertain. See the [transaction contract](docs/database-design.md#repository-and-transaction-contract)
+for failure behavior. Repositories, query utilities and seed scripts remain later features.
 
 ## Planned evaluation workflow
 
@@ -242,7 +258,7 @@ Phase 7 uses cache-aside for immutable product/version rule snapshots with a con
 | Phase | Deliverable                                                                            | Status                                                        |
 | ----- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | 1     | Runtime, configuration, health, logging, connections, Docker and foundation tests      | Implemented; see verification record below                    |
-| 2     | SQL migrations, normalized entities, transaction helper, repositories, synthetic seeds | Features 2.1-2.4 implemented; Feature 2.5 awaits confirmation |
+| 2     | SQL migrations, normalized entities, transaction helper, repositories, synthetic seeds | Features 2.1-2.5 implemented; Feature 2.6 awaits confirmation |
 | 3     | Application submission/retrieval/listing and validation                                | Planned                                                       |
 | 4     | Draft rules, criteria, immutable publication/versioning                                | Planned                                                       |
 | 5     | Operators, decimal metrics, decisions and history                                      | Planned                                                       |
@@ -251,8 +267,8 @@ Phase 7 uses cache-aside for immutable product/version rule snapshots with a con
 | 8     | Database idempotency, secure local authentication, RBAC, reviews and audits            | Planned                                                       |
 | 9     | Complete coverage/integration suite, Swagger, documentation and Docker verification    | Planned                                                       |
 
-Authentication, authorization, applicant-facing operations, seeds, business endpoints, decisions, the
-shared transaction helper, rate limiting and rule caching are **unfinished**. No applicant-facing
+Authentication, authorization, applicant-facing operations, seeds, business endpoints, decisions,
+query utilities, rate limiting and rule caching are **unfinished**. No applicant-facing
 operations are exposed before these controls are added.
 
 ## Files created in Phase 1

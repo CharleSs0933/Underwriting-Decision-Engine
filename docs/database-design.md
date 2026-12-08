@@ -18,8 +18,9 @@ The existing application connection infrastructure is unchanged.
 
 Feature 2.1 changed only this document; Feature 2.2 implements migration tooling. Business schema
 creation and database enforcement are implemented in Feature 2.3, with focused real-PostgreSQL schema
-tests. Shared transactions, query utilities, seeds and the broader database integration suite follow
-in Features 2.5-2.8. Business services and repositories remain in their assigned later features/phases.
+tests. Feature 2.5 adds the shared transaction helper described below. Query utilities, seeds and the
+broader database integration suite follow in Features 2.6-2.8. Business services and repositories
+remain in their assigned later features/phases.
 
 Related contracts: [architecture](architecture.md), [Redis versioning](redis-design.md) and
 [foundation design](superpowers/specs/2026-11-15-foundation-design.md).
@@ -374,9 +375,10 @@ Insert guards may wait for the product lock because the new row is not yet visib
 Existing-row update/delete guards use a nonblocking advisory-lock attempt: their target row is already
 locked when the row trigger runs. Child guards use `FOR UPDATE NOWAIT` on the parent for the same
 reason. Contention returns SQLSTATE `55P03` rather than waiting with locks in the reverse order. The
-caller must roll back the failed transaction; a later retry starts from the first step. This feature
-does not introduce a general retry or transaction helper. Single-row writes without contention still
-work directly, but trigger fallback is not a substitute for the multi-step lock contract.
+caller must roll back the failed transaction; a later retry starts from the first step. The schema
+guards do not implement retries. Feature 2.5's helper owns transaction boundaries but does not change
+this lock order. Single-row writes without contention still work directly, but trigger fallback is
+not a substitute for the multi-step lock contract.
 
 Never assume `MAX(version) + 1` or the active-version unique index alone serializes publication. Future
 version allocation and publication services must follow the same lock order. PostgreSQL's
@@ -427,10 +429,41 @@ Use `pg` instead of an ORM to keep SQL, locks and connection ownership explicit.
 placeholders (`WHERE id = $1`); whitelist any dynamic sort columns. Never interpolate untrusted input.
 Map rows explicitly into strict TypeScript values, preserving decimal strings and timestamp semantics.
 
-Standalone repositories may use the shared pool. Multi-write services will use a transaction helper
-that checks out one client, runs `BEGIN`, passes that exact client to every repository, commits on
-success, rolls back on failure and always releases in `finally`. Never call `pool.query()` for work
-inside that client transaction. These helpers are later features, not part of this documentation change.
+Standalone repositories may use the shared pool. Feature 2.5 provides
+[`withTransaction`](../src/infrastructure/database/transaction.ts):
+
+```typescript
+withTransaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T>
+```
+
+It checks out one client, runs `BEGIN`, awaits the callback, checks the `COMMIT` command tag and returns
+the callback's result only after confirmed commit. All participating future repositories must receive
+that exact `PoolClient`. Never call `pool.query()` for work inside the callback's transaction.
+
+| Outcome                                                 | Behavior                                                                                                                                                               |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Client acquisition fails                                | Propagate the failure; there is no acquired client to release.                                                                                                         |
+| `BEGIN` fails                                           | Do not invoke the callback; discard the client because transaction state is unconfirmed.                                                                               |
+| Callback or SQL operation fails                         | Attempt `ROLLBACK`, then rethrow the original failure unchanged. A clean client can return to the pool.                                                                |
+| `COMMIT` fails or reports a command other than `COMMIT` | Attempt rollback, discard the client and reject. An aborted transaction acknowledged as `ROLLBACK` is never reported as success.                                       |
+| Rollback also fails                                     | Discard the client and throw `AggregateError` with `[originalFailure, rollbackFailure]`; `cause` is the original failure.                                              |
+| Owned client emits a connection error                   | Handle the event, mark the client unsafe and prevent commit if observed before commit starts. Remove only the helper's listener and discard the client during cleanup. |
+
+The acquired client is released once in `finally`. Callbacks must await all their queries and leave
+`BEGIN`, `COMMIT`, `ROLLBACK` and client release to the helper. Do not swallow SQL errors: PostgreSQL
+may abort the transaction, and the final command-tag check will then reject instead of returning a
+misleading callback result. Existing error boundaries remain responsible for safe logging/responses;
+the helper does not log SQL or raw errors itself.
+
+No nested transactions, savepoints, automatic retries, isolation options, session reset or whole-callback
+deadline are introduced. `BEGIN` uses the session's configured default isolation; policy writes still
+require `READ COMMITTED`. Query timeouts bound database operations, not arbitrary awaited work in the
+callback. Only SQL executed through the supplied client participates in this transaction.
+
+A connection failure while committing can leave the outcome uncertain: the server may have committed
+before its acknowledgement was lost. A rollback attempt cannot prove otherwise. The helper therefore
+rejects and never repeats the callback. Idempotent reconciliation remains a later use-case concern.
+The migration runner retains its independent dedicated-client transaction lifecycle.
 
 Keep evaluation, rule results, review creation, relevant audits and idempotency writes atomic. Review
 resolution and its audit event also share one transaction, with a conditional transition or row lock

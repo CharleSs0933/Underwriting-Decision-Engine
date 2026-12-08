@@ -64,5 +64,69 @@ The declared Node 26 and Docker/PostgreSQL 18 targets remain unverified in this 
 PostgreSQL/Redis connectivity test was not part of this focused run. The broader integration suite,
 workload tuning, transaction helper and query utilities remain in their assigned features.
 
-Feature 2.5 requires explicit confirmation before work starts. No Git commit or push is performed by
+Feature 2.4 stopped at the approval boundary for Feature 2.5. No Git commit or push was performed.
+
+## Feature 2.5 - Transaction Management
+
+Date: 2026-12-08 (Asia/Saigon).
+
+Added `withTransaction<T>(pool, work)` with one checked-out client, `BEGIN`, awaited work, confirmed
+`COMMIT`, rollback on failure and release in `finally`. Beginning/committing failures and connection
+errors discard the client. A rollback failure produces an `AggregateError` retaining the primary and
+cleanup errors. The callback is never retried automatically. The pool factory, migration runner,
+business schema, configuration and dependencies are unchanged.
+
+### Focused coverage
+
+- Unit tests cover typed results, exact-client query routing, acquisition/BEGIN failure, asynchronous
+  and synchronous callback failure, pending commit, failed/unconfirmed commit, rollback failure,
+  connection errors between queries and listener/release cleanup.
+- Real PostgreSQL tests verify that a separate observer sees related writes only after commit, that
+  callback/SQL failures leave no partial rows, that a clean client can be reused, that a swallowed SQL
+  error cannot produce false success and that a deferred unique constraint fails at `COMMIT` after
+  the callback has completed.
+- The integration suite uses a one-slot pool to expose release leaks. It checks the configured and
+  actual database names end in `_test`, requires no Redis or application migrations, and creates a
+  locally generated scratch table. Cleanup drops only that table and closes pool/observer clients.
+  The test login must have table creation/deletion permission in the dedicated test database.
+
+Commands:
+
+```powershell
+node node_modules/jest/bin/jest.js --runInBand --selectProjects unit --runTestsByPath src/tests/unit/transaction.test.ts
+npm run test:integration -- --runTestsByPath src/tests/integration/transaction.test.ts
+npm run check
+git diff --check
+```
+
+The first unit run failed because the transaction module did not exist. After implementation, all 11
+focused unit tests and five real-PostgreSQL transaction tests passed. The tests run against an isolated
+PostgreSQL 17.0 instance using Node 25.9.0; the declared Node 26 and Docker/PostgreSQL 18 targets remain
+separate, unverified checks. No development database or `.env` was used or changed.
+
+### Final results and check limitation
+
+- Type checking passed. `npm test` passed the production build and all 82 unit tests across ten suites.
+- The focused transaction integration command passed all five tests against a fresh `_test` database.
+  After cleanup, that database contained zero public tables and zero remaining application-pool
+  sessions. No business migrations were applied; the temporary PostgreSQL instance was stopped after
+  verification.
+- `git diff --check` passed.
+- Unmodified `npm run check` stopped at ESLint with 18 errors in the locally generated, Git-ignored
+  `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs`: unused variables and undefined
+  `process`. That file is outside Feature 2.5 and was not edited. The helper's aggregate-error lint
+  issue was fixed while preserving both errors and the original cause.
+- The following checks passed while excluding only that generated runtime tree; no repository lint
+  configuration or package scripts were changed:
+
+```powershell
+npm run lint -- --ignore-pattern '.github/modernize/.runtime/**'
+npm run format:check -- '!.github/modernize/.runtime/**'
+```
+
+The umbrella check is not reported as passing. Connection-loss/rollback-failure combinations are
+covered by unit failure injection; the five real database tests prove the commit and rollback behavior
+described above, not every network-failure scenario or the broader Feature 2.8 suite.
+
+Feature 2.6 requires explicit confirmation before work starts. No Git commit or push is performed by
 this feature workflow.
